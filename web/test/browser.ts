@@ -1,7 +1,8 @@
 // Actual browser APIs and production modules; RPC is a separate loopback model.
-import {toHex, type Address, type Hex} from 'viem'
+import {hexToBytes, toHex, type Address, type Hex} from 'viem'
 import * as board from '../src/board'
 import {getLogs} from '../src/chain'
+import {PostForm} from '../src/form'
 import * as view from '../src/view'
 
 const base = new URL('../', location.href).pathname.replace(/\/$/, '')
@@ -134,6 +135,68 @@ async function png(color:string):Promise<Hex> {
 }
 const red=await png('red'),blue=await png('blue')
 const imageLogs=(data:Hex)=>[ {...posted(1,1,'',1,(data.length-2)/2),tx:1}, {...event('Image',1,{id:1,data}),tx:1} ]
+await test('The draft retains the latest selected image and releases a superseded preview', async () => {
+  const draft = new PostForm('thread', () => {})
+  const target = document.querySelector('#render')!
+  const files = draft.el.querySelector<HTMLInputElement>('input[type="file"]')!
+  const submit = draft.el.querySelector<HTMLButtonElement>('button[type="submit"]')!
+  const preview = () => draft.el.querySelector<HTMLImageElement>('.preview img')?.src
+  const revoked: string[] = []
+  const decode = window.createImageBitmap
+  const revoke = URL.revokeObjectURL
+  let decodeCalls = 0
+  let releaseFirst!: () => void
+  const first = new Promise<void>((resolve) => {releaseFirst = resolve})
+  window.createImageBitmap = (async (...args: Parameters<typeof decode>) => {
+    if (++decodeCalls === 1) await first
+    return decode.apply(window, args)
+  }) as typeof decode
+  URL.revokeObjectURL = (url) => {revoked.push(url); revoke(url)}
+
+  function select(data: Hex, name: string) {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([hexToBytes(data) as Uint8Array<ArrayBuffer>], name, {type: 'image/png'}))
+    files.files = transfer.files
+    files.dispatchEvent(new Event('change'))
+  }
+
+  target.replaceChildren(draft.el)
+  draft.open()
+  try {
+    select(red, 'first.png')
+    await until(() => decodeCalls === 1)
+    ok(submit.disabled, 'Posting must wait while the selected image is preparing.')
+    select(blue, 'second.png')
+    await until(() => !!preview() && !submit.disabled)
+    const current = preview()!
+    ok((await fetch(current)).ok, 'The latest prepared image must be readable.')
+    releaseFirst()
+    await until(() => revoked.length === 1)
+    equal(preview(), current, 'A late decode must preserve the latest preview')
+    await rejects(() => fetch(revoked[0]))
+    ok((await fetch(current)).ok, 'Releasing a superseded URL must preserve the current one.')
+  } finally {
+    releaseFirst()
+    draft.el.querySelector<HTMLButtonElement>('.preview .link-button')?.click()
+    target.replaceChildren()
+    URL.revokeObjectURL = revoke
+    window.createImageBitmap = decode
+  }
+})
+
+await test('Both posting forms describe permanent wallet and content visibility at the Post button', async () => {
+  for (const kind of ['thread', 'reply'] as const) {
+    const {el} = new PostForm(kind, () => {})
+    const submit = el.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    const description = submit.getAttribute('aria-describedby')
+    const notice = description && el.querySelector('#' + description)
+    ok(notice && /wallet address, post text and image are permanently public on-chain/.test(notice.textContent ?? ''),
+      'The Post button must describe the public wallet, text and image.')
+    ok(notice && /Anonymous hides your handle on the board/.test(notice.textContent ?? ''),
+      'The notice must explain what the Anonymous choice hides.')
+  }
+})
+
 await test('Images use native blob decoding and are cached only for the accepted branch', async () => {
   await reset(imageLogs(red),2)
   const result=await board.image(1);ok('url' in result,'A matching image must load.')

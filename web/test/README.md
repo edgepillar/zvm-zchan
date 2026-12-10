@@ -28,6 +28,9 @@ literal hostile text, pagination and the production page's polling refresh.
 One test keeps the URL readable until the final view of a post detaches.
 The production page test navigates away, checks URL revocation and returns to
 the post to check that a new URL loads.
+The draft checks use two generated PNGs to verify that a slower preparation
+cannot replace the latest preview. Both posting buttons describe permanent
+public wallet and content visibility before submission.
 Four seeded histories check 128 append/reorg operations against retained
 canonical snapshots. Failures report their scenario and fail the command.
 

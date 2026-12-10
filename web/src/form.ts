@@ -75,6 +75,7 @@ export class PostForm {
   private body: HTMLElement
   private toggle: HTMLButtonElement
   private busy = false
+  private preparingImage: symbol | null = null
   private estimateTimer = 0
 
   constructor(
@@ -92,9 +93,10 @@ export class PostForm {
     this.preview = h('div', {class: 'preview', hidden: true})
     this.counter = h('span', {class: 'counter'})
     this.feeLine = h('span', {class: 'fee'})
-    this.note = h('p', {class: 'form-note'})
+    this.note = h('p', {class: 'form-note', role: 'status'})
     this.steps = h('ol', {class: 'tx-steps'}) as HTMLOListElement
-    this.button = h('button', {class: 'btn btn-plasma', type: 'submit'}, 'Post') as HTMLButtonElement
+    const privacyNotice = `post-privacy-${kind}`
+    this.button = h('button', {class: 'btn btn-plasma', type: 'submit', 'aria-describedby': privacyNotice}, 'Post')
     if (!reply) this.subject = h('input', {class: 'input', placeholder: 'Subject', 'aria-label': 'Subject', maxlength: MAX_SUBJECT}) as HTMLInputElement
     if (reply) this.sage = h('input', {type: 'checkbox'}) as HTMLInputElement
     this.postAs = h('select', {class: 'input', 'aria-label': 'Post as'}) as HTMLSelectElement
@@ -121,6 +123,8 @@ export class PostForm {
         this.counter,
       ),
       this.preview,
+      h('p', {class: 'form-note', id: privacyNotice},
+        'Your wallet address, post text and image are permanently public on-chain. Anonymous hides your handle on the board.'),
       h('div', {class: 'form-row'}, this.button, this.feeLine),
       this.note,
       this.steps,
@@ -224,9 +228,18 @@ export class PostForm {
   }
 
   private async attach(f: File) {
+    if (this.busy) return
+    const preparation = Symbol()
+    this.preparingImage = preparation
+    this.updatePostButton()
+    this.feeLine.textContent = ''
     this.say('Preparing the image…')
     try {
       const img = await prepare(f)
+      if (this.preparingImage !== preparation) {
+        URL.revokeObjectURL(img.url)
+        return
+      }
       if (this.image) URL.revokeObjectURL(this.image.url)
       this.image = img
       this.preview.hidden = false
@@ -236,24 +249,42 @@ export class PostForm {
           'div',
           {},
           h('div', {class: 'mono'}, `${size(img.bytes.length)} ${img.kind.ext.toUpperCase()}, ${img.width}x${img.height}`),
-          h('div', {class: 'dim'}, img.kept ? 'Posted as it is.' : `Re-encoded from ${size(img.from)}, without its metadata.`),
-          h('button', {class: 'link-button', type: 'button', onclick: (() => this.detach()) as EventListener}, 'Remove'),
+          h('div', {class: 'dim'}, img.kept
+            ? 'The original image file and any metadata it contains will be posted.'
+            : `Re-encoded from ${size(img.from)}. Review the preview before posting.`),
+          h('button', {class: 'link-button', type: 'button', onclick: (() => {
+            if (this.busy) return
+            this.detach()
+            this.say('')
+          }) as EventListener}, 'Remove'),
         ),
       )
       this.say('')
-    } catch (err: any) {
+    } catch (err: unknown) {
+      if (this.preparingImage !== preparation) return
       this.detach()
-      this.say(err.message, true)
+      this.say(reason(err), true)
+    } finally {
+      if (this.preparingImage === preparation) {
+        this.preparingImage = null
+        this.updatePostButton()
+        this.estimateSoon()
+      }
     }
-    this.estimateSoon()
+  }
+
+  private updatePostButton() {
+    this.button.disabled = this.busy || this.preparingImage !== null
   }
 
   private detach() {
+    this.preparingImage = null
     if (this.image) URL.revokeObjectURL(this.image.url)
     this.image = null
     this.fileInput.value = ''
     this.preview.hidden = true
     this.preview.replaceChildren()
+    this.updatePostButton()
     this.estimateSoon()
   }
 
@@ -280,18 +311,20 @@ export class PostForm {
   }
 
   private async estimate(): Promise<bigint | null> {
-    const empty = !this.image && !this.comment.value.trim()
-    if (empty) {
+    const image = this.image
+    if (this.preparingImage || (!image && !this.comment.value.trim())) {
       this.feeLine.textContent = ''
       return null
     }
     try {
       const gas = await reader.estimateGas({account: me ?? ZCHAN, to: ZCHAN, data: this.data()})
       const {base} = await fees()
-      this.feeLine.textContent = `about ${Number(formatEther(gas * (base + TIP))).toFixed(4)} ZNN`
+      if (this.image === image && !this.preparingImage) {
+        this.feeLine.textContent = `about ${Number(formatEther(gas * (base + TIP))).toFixed(4)} ZNN`
+      }
       return gas
     } catch {
-      this.feeLine.textContent = ''
+      if (this.image === image && !this.preparingImage) this.feeLine.textContent = ''
       return null
     }
   }
@@ -320,17 +353,18 @@ export class PostForm {
   }
 
   private async submit() {
-    if (this.busy) return
+    if (this.busy || this.preparingImage) return
     const invalid = this.validate()
     if (invalid) return this.say(invalid, true)
     this.busy = true
-    this.button.disabled = true
+    this.fileInput.disabled = true
+    this.updatePostButton()
     this.say('')
     const set = this.step(this.kind === 'reply' ? `Reply to No.${this.thread}` : 'New thread')
     try {
+      const data = this.data()
       set('connecting your wallet', 'busy')
       const from = await connect()
-      const data = this.data()
       set('measuring', 'busy')
       const gas = await reader.estimateGas({account: from, to: ZCHAN, data})
       const limit = (gas * 13n) / 10n
@@ -376,7 +410,8 @@ export class PostForm {
       else this.say(text, true)
     } finally {
       this.busy = false
-      this.button.disabled = false
+      this.fileInput.disabled = false
+      this.updatePostButton()
     }
   }
 }
