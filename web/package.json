@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "verify": "node scripts/verify.mjs",
     "test:types": "tsc -p tsconfig.test.json",
+    "test:image-cache": "node --experimental-strip-types --test test/image-cache.test.mjs",
     "test:browser": "node --experimental-strip-types scripts/test-browser.mjs"
   },
   "dependencies": {

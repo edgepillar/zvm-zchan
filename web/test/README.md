@@ -5,6 +5,10 @@ The runner uses an installed Chrome/Chromium (`CHROME_BIN` can select it).
 It refuses a missing browser instead of downloading one. Node 22.12 or newer
 is required by the existing Puppeteer dependency.
 
+Run `npm run test:image-cache` for the dependency-free lifecycle checks.
+The cases cover shared requests, removal before dispatch, released URLs,
+late responses, retry and serialized reads of at most 24 images per batch.
+
 The test bundles the actual TypeScript browser modules with Vite and exercises
 the original production `boot.ts`/`main.ts` entry in an iframe. A bounded,
 read-only JSON-RPC model is bound to `127.0.0.1` on an ephemeral port. It never
@@ -21,6 +25,9 @@ before deployment, stale timestamps, malformed logs, interrupted pagination,
 branch changes during a read, bounded range splitting, concurrent scans,
 native blob decoding/revocation, in-flight orphan images, image receipt identity,
 literal hostile text, pagination and the production page's polling refresh.
+One test keeps the URL readable until the final view of a post detaches.
+The production page test navigates away, checks URL revocation and returns to
+the post to check that a new URL loads.
 Four seeded histories check 128 append/reorg operations against retained
 canonical snapshots. Failures report their scenario and fail the command.
 

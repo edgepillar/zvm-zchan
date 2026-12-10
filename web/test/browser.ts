@@ -154,6 +154,25 @@ await test('An image with another transaction or block identity is not attached'
   const logs=imageLogs(red);logs[1].tx=99;await reset(logs,2)
   ok('error' in await board.image(1),'An unrelated log must not become this post image.')
 })
+await test('Removing the last mounted copy of a post releases its image URL', async () => {
+  await reset(imageLogs(red), 2)
+  const target = document.querySelector('#render')!
+  const post = board.posts.get(1)!
+  const loaded = await board.image(1)
+  if (!('url' in loaded)) throw new Error('The fixture image must load.')
+  target.replaceChildren(view.post(post, ctx()), view.post(post, ctx()))
+  try {
+    equal(target.querySelectorAll('img').length, 2)
+    target.firstElementChild!.remove()
+    await Promise.resolve()
+    equal(board.imageNow(1)?.url, loaded.url)
+    ok((await fetch(loaded.url)).ok, 'The remaining copy needs the same URL.')
+  } finally {
+    target.replaceChildren()
+  }
+  await until(() => !board.imageNow(1))
+  await rejects(async () => {await fetch(loaded.url)})
+})
 await test('Hostile text remains text and index pagination uses the rebuilt board', async () => {
   const payload='<img src=x onerror="globalThis.__zchanExecuted=1"><script>globalThis.__zchanExecuted=1</script>'
   await reset(Array.from({length:12},(_,i)=>posted(i+1,i+1,i===0?payload:'')),12)
@@ -185,16 +204,27 @@ await test('Four seeded histories compare 128 append/reorg operations with retai
     }
   }
 })
-await test('The original production entry renders, routes and refreshes after a deep reorg', async () => {
-  await reset([posted(1,1,'original production text'),posted(2,2,'>>1',1)],5)
+await test('The production entry releases detached images, routes and refreshes after a deep reorg', async () => {
+  const imagePosts = imageLogs(red)
+  imagePosts[0].args.body = 'original production text'
+  await reset([...imagePosts, posted(2,2,'>>1',1)],5)
   const frame=document.createElement('iframe');frame.width='800';frame.height='500';frame.src=base+'/'
   document.querySelector('#render')!.replaceChildren(frame)
   await until(()=>!!frame.contentDocument?.querySelector('article.post'),15000)
   ok(frame.contentDocument!.body.textContent!.includes('original production text'),'The original boot/main entry must render.')
+  const displayedImage = () => frame.contentDocument?.querySelector<HTMLImageElement>('#view .thumb img')?.src
+  await until(() => !!displayedImage())
+  const firstURL = displayedImage()!
+  ok(firstURL.startsWith('blob:') && (await fetch(firstURL)).ok, 'The mounted route needs a readable blob URL.')
+  frame.contentWindow!.location.hash='#/about'
+  await until(() => frame.contentDocument?.body.dataset.route === 'about')
+  await rejects(() => fetch(firstURL))
   frame.contentWindow!.location.hash='#/catalog'
   await until(()=>!!frame.contentDocument?.querySelector('a[href="#/thread/1"]'))
   frame.contentWindow!.location.hash='#/thread/1'
   await until(()=>!!frame.contentDocument?.querySelector('article.post'))
+  await until(() => !!displayedImage())
+  ok(displayedImage() !== firstURL && (await fetch(displayedImage()!)).ok, 'Returning must load a new readable image URL.')
   await control({fork:1,head:6,logs:[posted(1,1,'replacement production text')]})
   await until(()=>!!frame.contentDocument?.body.textContent?.includes('replacement production text'),15000)
   ok(!frame.contentDocument!.body.textContent!.includes('original production text'),'An orphan must leave the actual rendered page.')

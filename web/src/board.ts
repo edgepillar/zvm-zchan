@@ -18,7 +18,8 @@ import {
 import {zchanAbi} from './abi'
 import {getLogs, logTime, reader, type RawLog} from './chain'
 import {BUMP_LIMIT, START_BLOCK} from './config'
-import {sniff, type ImageKind} from './image'
+import {sniff} from './image'
+import {ImageCache, type ImageRead} from './image-cache'
 
 export interface Post {
   id: number
@@ -187,7 +188,7 @@ export function scan(): Promise<void> {
         (!reset && (await reader.getBlock({blockNumber: checkpoint!.number})).hash !== checkpoint!.hash)) {
         throw new Error('The board changed while it was being read. Try again.')
       }
-      if (reset) invalidateImages()
+      if (reset) imageCache.retain(new Set())
       if (candidate) {
         // Keep exported map/set identities so views retain live references.
         for (const key of ['posts', 'backlinks'] as const) {
@@ -273,83 +274,30 @@ export function posterId(address: Address, thread: number, named: boolean): Hex 
 
 // --- images ------------------------------------------------------------------
 
-export type Loaded = {url: string; kind: ImageKind; bytes: number} | {error: string}
+const imageCache = new ImageCache(readImages)
+export const image = (id: number) => imageCache.get(id)
+export const imageNow = (id: number) => imageCache.peek(id)
+export const retainImages = (ids: ReadonlySet<number>) => imageCache.retain(ids)
 
-const images = new Map<number, Promise<Loaded>>()
-const done = new Map<number, Loaded>()
-let queue: {id: number; resolve: (l: Loaded) => void}[] = []
-let timer = 0
-let imageEpoch = 0
-
-function invalidateImages() {
-  imageEpoch++
-  clearTimeout(timer)
-  timer = 0
-  for (const result of done.values()) if ('url' in result) URL.revokeObjectURL(result.url)
-  images.clear()
-  done.clear()
-  for (const item of queue) item.resolve({error: 'The board changed. Load the image again.'})
-  queue = []
-}
-
-// image resolves to a post's image as a blob URL. Requests made together are
-// fetched together: one eth_getLogs for up to 24 images, filtered by id.
-export function image(id: number): Promise<Loaded> {
-  let p = images.get(id)
-  if (!p) {
-    p = new Promise<Loaded>((resolve) => queue.push({id, resolve}))
-    images.set(id, p)
-    p.then((l) => {if (images.get(id) === p) done.set(id, l)})
-    if (!timer) timer = window.setTimeout(flush, 25)
-  }
-  return p
-}
-export const imageNow = (id: number) => done.get(id)
-
-async function flush() {
-  timer = 0
-  const batch = queue.splice(0, 24)
-  if (queue.length) timer = window.setTimeout(flush, 0)
-  if (!batch.length) return
-  const epoch = imageEpoch
-  const original = new Map(batch.map((b) => [b.id, posts.get(b.id)]))
-  const blocks = batch.map((b) => posts.get(b.id)?.block ?? START_BLOCK)
+// Only logs belonging to the accepted post and its transaction supply bytes.
+async function readImages(ids: number[]): Promise<Map<number, ImageRead>> {
+  const original = new Map(ids.map((id) => [id, posts.get(id)]))
+  const blocks = ids.map((id) => original.get(id)?.block ?? START_BLOCK)
   const from = blocks.reduce((a, b) => (b < a ? b : a))
   const to = blocks.reduce((a, b) => (b > a ? b : a))
-  const found = new Map<number, Hex>()
-  try {
-    const logs = await getLogs(from, to, [T.image, batch.map((b) => pad(toHex(b.id)))])
-    for (const l of logs) {
-      const ev = decodeEventLog({abi: zchanAbi, data: l.data, topics: l.topics as [Hex, ...Hex[]]})
-      if (ev.eventName === 'Image') {
-        const id = Number(ev.args.id), post = original.get(id)
-        if (post && !l.removed && l.blockHash === post.blockHash && l.transactionHash === post.tx &&
-          BigInt(l.blockNumber) === post.block && ev.args.data.length === 2 + post.imageBytes * 2) found.set(id, ev.args.data)
-      }
-    }
-  } catch (err: any) {
-    for (const b of batch) {
-      if (epoch === imageEpoch) images.delete(b.id)
-      b.resolve({error: err?.shortMessage ?? 'the node did not answer'})
-    }
-    return
-  }
-  if (epoch !== imageEpoch) {
-    for (const b of batch) b.resolve({error: 'The board changed. Load the image again.'})
-    return
-  }
-  for (const b of batch) {
-    const data = found.get(b.id)
-    if (!data) {
-      images.delete(b.id)
-      b.resolve({error: 'image not found'})
-      continue
-    }
-    const bytes = hexToBytes(data)
+  const results = new Map<number, ImageRead>()
+  const logs = await getLogs(from, to, [T.image, ids.map((id) => pad(toHex(id)))])
+  for (const log of logs) {
+    const ev = decodeEventLog({abi: zchanAbi, data: log.data, topics: log.topics as [Hex, ...Hex[]]})
+    if (ev.eventName !== 'Image') continue
+    const id = Number(ev.args.id)
+    const post = original.get(id)
+    if (!post || log.removed || log.blockHash !== post.blockHash || log.transactionHash !== post.tx ||
+      BigInt(log.blockNumber) !== post.block || ev.args.data.length !== 2 + post.imageBytes * 2) continue
+    const bytes = hexToBytes(ev.args.data)
     const kind = sniff(bytes)
-    // Only the four raster formats are shown, by their bytes, never by what
-    // a poster claims: an SVG or an HTML file could carry script.
-    if (!kind) b.resolve({error: 'not an image this page shows'})
-    else b.resolve({url: URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], {type: kind.mime})), kind, bytes: bytes.length})
+    if (!kind) results.set(id, {error: 'not an image this page shows'})
+    else results.set(id, {blob: new Blob([bytes as Uint8Array<ArrayBuffer>], {type: kind.mime}), kind})
   }
+  return results
 }

@@ -141,6 +141,8 @@ function forms() {
 // draw redraws the page's content from the board. It runs on every change
 // to the board, the route, or the connected wallet.
 function draw() {
+  preview?.remove()
+  preview = null
   const out = $('#view')
   const c = ctx()
   document.body.classList.toggle('janitor', c.janitorView)
@@ -190,8 +192,6 @@ function draw() {
 let focusReply = false
 
 function onRoute() {
-  preview?.remove()
-  preview = null
   const v = $('#view')
   v.classList.add('entering')
   setTimeout(() => v.classList.remove('entering'), 700)

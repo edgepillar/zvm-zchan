@@ -15,9 +15,9 @@ import {
   posts,
   QUOTE,
   removed,
+  retainImages,
   threads,
   visible,
-  type Loaded,
   type Post,
   type Thread,
 } from './board'
@@ -25,6 +25,7 @@ import {txUrl} from './chain'
 import {PREVIEW_REPLIES, THREADS_PER_PAGE} from './config'
 import {h} from './dom'
 import {size} from './image'
+import type {Loaded} from './image-cache'
 
 export interface Ctx {
   me: Address | null
@@ -110,18 +111,44 @@ function body(p: Post, ctx: Ctx) {
 }
 
 export const expanded = new Set<number>()
+const imageElements = new Set<HTMLElement>()
 const lazy = new IntersectionObserver(
   (entries) => {
     for (const e of entries) {
       if (!e.isIntersecting) continue
       lazy.unobserve(e.target)
       const el = e.target as HTMLElement
+      if (!el.isConnected) continue
       const id = Number(el.dataset.id)
-      void image(id).then((l) => fill(el, l, true))
+      void image(id).then((l) => {
+        if (el.isConnected && ('error' in l || imageNow(id) === l)) fill(el, l, true)
+      })
     }
   },
   {rootMargin: '600px 0px'},
 )
+
+// Redraws can replace a node with another view of the same post. Retain its
+// image if any view of that post is still mounted after the DOM update.
+const imageLifetime = new MutationObserver((changes) => {
+  const hasRemovedImage = changes.some(({removedNodes}) => Array.from(removedNodes).some((node) =>
+    node instanceof Element && (node.matches('.file[data-id]') || node.querySelector('.file[data-id]')),
+  ))
+  if (!hasRemovedImage) return
+  let detached = false
+  const retained = new Set<number>()
+  for (const el of imageElements) {
+    if (el.isConnected) {
+      retained.add(Number(el.dataset.id))
+    } else {
+      detached = true
+      lazy.unobserve(el)
+      imageElements.delete(el)
+    }
+  }
+  if (detached) retainImages(retained)
+})
+imageLifetime.observe(document.body, {childList: true, subtree: true})
 
 // fill puts a loaded image in place. `arriving` is true when it has just come
 // off the chain, and only then does it fade in: a redraw that finds it
@@ -173,6 +200,7 @@ function file(p: Post, link?: string) {
           }) as EventListener,
         }),
   )
+  imageElements.add(el)
   const now = imageNow(p.id)
   if (now) fill(el, now)
   else lazy.observe(el)
